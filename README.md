@@ -145,3 +145,7 @@ Source templates are under `src/`. `install.py` validates detected network value
 - [NetworkManager reference](https://networkmanager.pages.freedesktop.org/NetworkManager/NetworkManager/nmcli.html)
 
 Source code: MIT (see LICENSE). Third-party network data is subject to its own terms; the code license does not relicense it.
+
+## Real tunnel and full-host release gates
+
+See [VM acceptance guide](tests/VM_ACCEPTANCE.md). The real-vpn CI matrix adds locally established WireGuard (main and policy routes), OpenVPN TLS TUN, PPTP/PPP and bare L2TP/PPP transport tests. The legacy transport fixtures are deliberately isolated and do not test PPTP MPPE or L2TP/IPsec. CI does not establish NetworkManager plugin or full-system compatibility. Full-host evidence must be recorded per distribution and protocol; all such candidate cells remain pending until measured. Do not treat package/transport CI as a stable release certification.
