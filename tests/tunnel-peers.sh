@@ -104,6 +104,10 @@ pppoptfile = $TMP/ppp.options
 length bit = yes
 redial = no
 CONF
+        # xl2tpd-control creates its response FIFO under /var/run/xl2tpd
+        # even when -c points to a custom control pipe. No systemd in this lab.
+        install -d -m 0700 /var/run/xl2tpd
+        [[ -d /var/run/xl2tpd && -w /var/run/xl2tpd ]]
         touch "$TMP/l2tp-secrets"
         ip netns exec "$V" xl2tpd -D -c "$TMP/lns.conf" -p "$TMP/lns.pid" -C "$TMP/lns.control" -s "$TMP/l2tp-secrets" >"$TMP/lns.log" 2>&1 &
         PIDS+=("$!")
