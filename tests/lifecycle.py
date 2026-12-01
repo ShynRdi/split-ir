@@ -29,7 +29,7 @@ OWNED = (
     '/etc/split-ir-direct.txt', '/etc/split-ir-force-vpn.txt',
     '/etc/split-ir-direct-ips.txt',
 )
-STAGES = ('baseline', 'installed', 'disconnected', 'reconnected', 'rebooted', 'rolled-back')
+STAGES = ('baseline', 'installed', 'manual', 'disconnected', 'reconnected', 'rebooted', 'rolled-back')
 
 def run(*args, check=True):
     p = subprocess.run(args, text=True, capture_output=True, timeout=60)
@@ -99,6 +99,44 @@ def check_installed(state, direct, foreign):
     print(p.stdout.strip())
     print('PASS: observed fresh TCP egress')
 
+def revision():
+    root=str(Path(__file__).resolve().parents[1])
+    return run('git','-c','safe.directory='+root,'-C',root,'rev-parse','HEAD').stdout.strip()
+
+def manual_test(state):
+    """Test owned lists only, restore them even if an assertion fails."""
+    path=Path('/etc/split-ir-direct-ips.txt')
+    rules=Path('/etc/split-ir.nft')
+    metadata=Path('/var/lib/split-ir-v2/state.json')
+    original=path.read_bytes()
+    old_rules=rules.read_bytes()
+    old_state=metadata.read_bytes()
+    old_set=run('nft','-s','list','set','ip','split_ir','v2_direct_ipv4').stdout
+    targets=('10.250.253.7','10.250.254.0/30')
+    # No probes sent to these private addresses. Refuse an overlapping real LAN.
+    for address in ('10.250.253.7','10.250.254.1'):
+        ok(route(address)['dev']==state['vpn'],'Test address already has a non-VPN route')
+        result=run('split-ir-v2','check',address).stdout
+        ok('Default VPN' in result,'Test address already classified; choose a fresh lab network')
+    try:
+        path.write_bytes(original+b'\n0.0.0.0/0\n')
+        p=run('split-ir-v2','apply',check=False)
+        ok(p.returncode!=0,'Unsafe default prefix was accepted')
+        ok(rules.read_bytes()==old_rules and metadata.read_bytes()==old_state,'Rejected input changed persistent state')
+        ok(run('nft','-s','list','set','ip','split_ir','v2_direct_ipv4').stdout==old_set,'Rejected input changed kernel set')
+        path.write_bytes(original+b'\n'+('\n'.join(targets)+'\n').encode())
+        run('split-ir-v2','apply')
+        for address in ('10.250.253.7','10.250.254.1'):
+            result=run('split-ir-v2','check',address).stdout
+            ok('Static direct range' in result and f'dev {state["lan"]}' in result,'Manual destination not selected for direct path')
+        print('PASS: invalid prefix rejected without state change; IPv4 and CIDR accepted')
+    finally:
+        path.write_bytes(original)
+        run('split-ir-v2','apply')
+    ok(rules.read_bytes()==old_rules,'Persistent rule state not restored')
+    ok(run('nft','-s','list','set','ip','split_ir','v2_direct_ipv4').stdout==old_set,'Kernel set not restored')
+    print('PASS: original manual list and direct set restored')
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=STAGES)
@@ -120,12 +158,13 @@ def main():
         state={'lan':net['LAN'],'vpn':net['PPP'],'boot':boot_id(),
                'rp_filter':Path('/proc/sys/net/ipv4/conf/'+net['LAN']+'/rp_filter').read_text().strip(),
                'other_tables':tables(),'direct':a.direct,'foreign':a.foreign,
-               'commit':run('git','rev-parse','HEAD').stdout.strip(),'stages':[]}
+               'commit':revision(),'stages':[]}
         STATE.mkdir(mode=0o700)
     else:
         state=json.loads((STATE/'evidence.json').read_text())
-        ok(state['commit']==run('git','rev-parse','HEAD').stdout.strip(), 'Source commit changed; start a fresh test')
+        ok(state['commit']==revision(), 'Source commit changed; start a fresh test')
         ok(state['direct']==a.direct and state['foreign']==a.foreign, 'Use the same test domains throughout')
+        ok(len(state['stages'])<len(STAGES),'Acceptance already complete')
         ok(STAGES[len(state['stages'])]==a.stage,'Stages must be completed in order')
         if a.stage in ('installed','reconnected','rebooted'):
             if a.stage=='rebooted': ok(boot_id()!=state['boot'],'No reboot observed')
@@ -137,6 +176,8 @@ def main():
                 except RuntimeError:
                     if attempt==4: raise
                     time.sleep(2)
+        elif a.stage=='manual':
+            manual_test(state)
         elif a.stage=='disconnected':
             ok(route()['dev']==state['lan'],'VPN is not disconnected or direct default is missing')
             ok(not Path('/run/NetworkManager/conf.d/95-split-ir-upstream.conf').exists(),'VPN-only DNS upstream remains')
@@ -152,7 +193,7 @@ def main():
     state['stages'].append(a.stage)
     path=STATE/'evidence.json'
     tmp=STATE/'evidence.tmp'
-    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as f: json.dump(state,f,indent=2); f.write('\n')
     os.replace(tmp,path)
     print(f'PASS: {a.stage} ({len(state["stages"])}/{len(STAGES)})')
