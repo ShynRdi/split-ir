@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Host-only extension for the existing split-ir installation (Debian 13)."""
+import argparse, fcntl, ipaddress, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from urllib.request import build_opener, ProxyHandler, Request
+
+ROOT = Path('/var/lib/split-ir-v2')
+BASE = Path('/var/lib/split-ir')
+RULES = Path('/etc/split-ir.nft')
+DNS = Path('/etc/NetworkManager/dnsmasq.d/96-split-ir-v2.conf')
+DIRECT = Path('/etc/split-ir-direct.txt')
+FORCE = Path('/etc/split-ir-force-vpn.txt')
+MANUAL = Path('/etc/split-ir-direct-ips.txt')
+PROFILE = '@PROFILE@'
+SELF = Path('/usr/local/sbin/split-ir-v2')
+SERVICE = Path('/etc/systemd/system/split-ir-v2-update.service')
+TIMER = Path('/etc/systemd/system/split-ir-v2-update.timer')
+RIPE = 'https://stat.ripe.net/data/country-resource-list/data.json?resource=ir&v4_format=prefix'
+ARVAN = 'https://www.arvancloud.ir/en/ips.txt'
+DOMAINS = 'https://raw.githubusercontent.com/bootmortis/iran-hosted-domains/release/clash_rules_other.txt'
+MARK = '0x40000000'
+GEO = 'v2_direct_ipv4'
+VPN = 'v2_force_ipv4'
+TAG_GEO = 'split-ir-v2-direct'
+TAG_VPN = 'split-ir-v2-force'
+ANCHOR = '        type route hook output priority mangle; policy accept;'
+DIRECT_DEFAULT = 'digikala.com\naparat.com\nfilimo.com\ntorob.com\nvarzesh3.ir\ntapsi.cab\narvancloud.ir\n'
+FORCE_DEFAULT = 'github.com\ngithubusercontent.com\ngithubassets.com\nchatgpt.com\nopenai.com\nclaude.ai\nanthropic.com\ngoogle.com\ngoogleapis.com\ngstatic.com\nyoutube.com\ngooglevideo.com\nytimg.com\n'
+ARVAN_SNAPSHOT = '''185.143.232.0/22
+188.229.116.16/30
+94.101.182.0/27
+2.144.3.128/28
+37.32.16.0/27
+37.32.17.0/27
+37.32.18.0/27
+37.32.19.0/27
+185.215.232.0/22
+178.131.120.48/28
+94.101.183.0/28
+78.157.36.112/28
+95.38.61.80/28
+193.24.119.0/29'''
+
+
+def run(*args, data=None, check=True):
+    p = subprocess.run(args, input=data, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if check and p.returncode:
+        raise RuntimeError(f'{" ".join(args)}: {p.stderr.strip()[:1600]}')
+    return p
+
+
+def nft(data, check=False):
+    return run('nft', *(['-c'] if check else []), '-f', '-', data=data)
+
+
+def write(path, content, mode=0o644):
+    if isinstance(content, str): content = content.encode()
+    fd, tmp = tempfile.mkstemp(prefix='.'+path.name+'.', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(content); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+
+
+def fetch(url, max_bytes=8_000_000):
+    opener = build_opener(ProxyHandler({}))
+    with opener.open(Request(url, headers={'User-Agent':'split-ir-v2/2.0.1'}), timeout=20) as r:
+        if not r.geturl().startswith('https://'): raise ValueError('Non-HTTPS redirect')
+        raw = r.read(max_bytes + 1)
+    if len(raw) > max_bytes: raise ValueError('Download too large')
+    return raw.decode('utf-8-sig')
+
+
+def prefixes(items, minimum, maximum, max_addresses):
+    if not isinstance(items, list) or not minimum <= len(items) <= maximum:
+        raise ValueError('Unexpected prefix count')
+    nets = []
+    for item in items:
+        n = ipaddress.IPv4Network(item, strict=True)
+        if not n.is_global or n.prefixlen < 8: raise ValueError(f'Unsafe prefix: {n}')
+        nets.append(n)
+    nets = list(ipaddress.collapse_addresses(nets))
+    total = sum(n.num_addresses for n in nets)
+    if not minimum <= total <= max_addresses: raise ValueError(f'Unexpected address count: {total}')
+    return [str(n) for n in nets]
+
+
+def get_networks(previous=None):
+    if PROFILE == 'manual': return {'iran': [], 'arvan': [], 'combined': []}
+    obj = json.loads(fetch(RIPE))
+    if not isinstance(obj, dict) or obj.get('status') != 'ok':
+        raise ValueError('RIPE API did not return status=ok')
+    data = obj.get('data')
+    if not isinstance(data, dict):
+        raise ValueError('RIPE response missing data object')
+    # The country echo is optional in observed responses. The HTTPS request
+    # explicitly requests IR; reject any conflicting country echo.
+    for key in ('resource', 'country_code'):
+        value = data.get(key)
+        if value is not None and str(value).strip().lower() != 'ir':
+            raise ValueError(f'RIPE returned unexpected {key}: {value!r}')
+    resources = data.get('resources')
+    if not isinstance(resources, dict) or not isinstance(resources.get('ipv4'), list):
+        raise ValueError(f'RIPE response missing data.resources.ipv4; data keys: {sorted(data)}')
+    raw = resources['ipv4']
+    if not 50 <= len(raw) <= 30000:
+        raise ValueError(f'Unexpected RIPE IPv4 entry count: {len(raw)}')
+    entries = []
+    for entry in raw:
+        if not isinstance(entry, str):
+            raise ValueError('Non-string RIPE IPv4 entry')
+        entry = entry.strip()
+        if '-' in entry:
+            first, last = (ipaddress.IPv4Address(x.strip()) for x in entry.split('-', 1))
+            if int(first) > int(last) or int(last) - int(first) + 1 > 50_000_000:
+                raise ValueError(f'Unsafe RIPE address range: {entry}')
+            entries.extend(str(n) for n in ipaddress.summarize_address_range(first, last))
+        else:
+            entries.append(str(ipaddress.IPv4Network(entry, strict=True)))
+    ir = prefixes(entries, 50, 100000, 50_000_000)
+    print(f'PASS: RIPE IPv4 data validated ({len(ir)} merged prefixes).')
+    try:
+        ar = prefixes([s.strip() for s in fetch(ARVAN).splitlines() if s.strip()], 1, 2000, 2_000_000)
+    except Exception as e:
+        print(f'WARNING: Arvan refresh failed; retaining last known list: {e}', file=sys.stderr)
+        ar = previous['arvan'] if previous else prefixes(ARVAN_SNAPSHOT.splitlines(), 1, 2000, 2_000_000)
+    combined = [str(n) for n in ipaddress.collapse_addresses(ipaddress.IPv4Network(x) for x in ir+ar)]
+    # Never silently replace a good list with a drastic change.
+    if previous:
+        count = lambda xs: sum(ipaddress.IPv4Network(x).num_addresses for x in xs)
+        old, new = count(previous['combined']), count(combined)
+        if not 0.7*old <= new <= 1.3*old: raise ValueError('Address coverage changed by >30%; review manually')
+    return {'iran': ir, 'arvan': ar, 'combined': combined}
+
+
+def manual_networks(path=MANUAL):
+    values = []
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        value = line.split('#', 1)[0].strip()
+        if not value: continue
+        try:
+            net = ipaddress.IPv4Network(value, strict=True)
+            private = any(net.subnet_of(ipaddress.IPv4Network(p)) for p in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))
+            if net.prefixlen < 8 or not (net.is_global or private) or net.is_multicast or net.is_reserved or net.is_loopback or net.is_link_local:
+                raise ValueError('unsupported or excessively broad prefix')
+            values.append(net)
+        except ValueError as exc:
+            raise ValueError(f'{path}:{number}: {value!r}: {exc}') from exc
+        if len(values) > 10000: raise ValueError('Maximum 10000 manual entries')
+    return [str(n) for n in ipaddress.collapse_addresses(values)]
+
+
+def effective(networks, manual):
+    return [str(n) for n in ipaddress.collapse_addresses(ipaddress.IPv4Network(x) for x in networks['combined']+manual)]
+
+
+def domain(s):
+    s = s.strip().lower().rstrip('.')
+    if not s: raise ValueError('Empty domain')
+    s = s.encode('idna').decode('ascii')
+    if len(s)>253 or '.' not in s or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', p) for p in s.split('.')):
+        raise ValueError(f'Invalid domain: {s}')
+    try: ipaddress.ip_address(s)
+    except ValueError: return s
+    raise ValueError('IP supplied as domain')
+
+
+def custom(path):
+    return {domain(s.split('#',1)[0]) for s in path.read_text().splitlines() if s.split('#',1)[0].strip()}
+
+
+def domain_config(mode, previous_full=None, refresh=True):
+    direct, force = custom(DIRECT), custom(FORCE)
+    full = []
+    if mode == 'full':
+        if PROFILE != 'iran': raise ValueError('Full mode requires Iran profile')
+        if refresh:
+            try:
+                raw = fetch(DOMAINS)
+                full = sorted({domain(s.strip()[2:]) for s in raw.splitlines() if s.strip().startswith('+.')})
+                if not 1000 <= len(full) <= 100000: raise ValueError('Unexpected geosite count')
+            except Exception:
+                if previous_full is None: raise
+                print('WARNING: retaining previous Geosite list', file=sys.stderr)
+                full = previous_full
+        else: full = previous_full or []
+    direct |= set(full)
+    direct = {s for s in direct if (PROFILE != 'iran' or not s.endswith('.ir')) and not any(s == f or s.endswith('.'+f) for f in force)}
+    # Do not change upstream DNS or add bulk DNS server directives.
+    lines = ['# Generated by split-ir-v2; edit /etc/split-ir-{direct,force-vpn}.txt instead.']
+    lines += [f'nftset=/{s}/4#ip#split_ir#iran_ipv4' for s in sorted(direct)]
+    lines += [f'nftset=/{s}/4#ip#split_ir#{VPN}' for s in sorted(force)]
+    return '\n'.join(lines)+'\n', full, len(direct)
+
+
+def geo_rule():
+    return f'oifname "@PPP@" ct direction original ct state new ip daddr @{GEO} counter ct mark set ct mark | {MARK} comment "{TAG_GEO}"'
+
+
+def vpn_rule():
+    return f'oifname "@PPP@" ct direction original ct state new ct mark & {MARK} == 0 ip daddr @{VPN} counter return comment "{TAG_VPN}"'
+
+
+def persistent(base, nets):
+    if base.count(ANCHOR)!=1 or base.count('    chain route_out {')!=1 or GEO in base or VPN in base:
+        raise ValueError('Unexpected original rules; refusing to overwrite')
+    sets = f'    set {GEO} {{\n        type ipv4_addr\n        flags interval\n        elements = {{ {", ".join(nets)} }}\n    }}\n    set {VPN} {{\n        type ipv4_addr\n        flags timeout\n        timeout 6h\n        size 65536\n    }}\n'
+    if not nets: sets = sets.replace('        elements = {  }\n', '')
+    return base.replace('    chain route_out {', sets+'    chain route_out {',1).replace(ANCHOR, ANCHOR+'\n        '+vpn_rule()+'\n        '+geo_rule(),1)
+
+
+def live_install(nets):
+    return f'add set ip split_ir {GEO} {{ type ipv4_addr; flags interval; }}\n{add_elements(nets)}add set ip split_ir {VPN} {{ type ipv4_addr; flags timeout; timeout 6h; size 65536; }}\ninsert rule ip split_ir route_out {geo_rule()}\ninsert rule ip split_ir route_out {vpn_rule()}\n'
+
+
+def add_elements(nets):
+    return f'add element ip split_ir {GEO} {{ {", ".join(nets)} }}\n' if nets else ''
+
+def live_update(nets):
+    return f'flush set ip split_ir {GEO}\n'+add_elements(nets)
+
+
+def live_remove():
+    chain = run('nft','-a','list','chain','ip','split_ir','route_out',check=False)
+    if chain.returncode: return
+    cmds=[]
+    for line in chain.stdout.splitlines():
+        if any(f'comment "{tag}"' in line for tag in (TAG_GEO,TAG_VPN)):
+            m = re.search(r'# handle (\d+)\s*$',line)
+            if not m: raise ValueError('Cannot identify owned rule')
+            cmds.append(f'delete rule ip split_ir route_out handle {m[1]}')
+    for s in (GEO,VPN):
+        if not run('nft','list','set','ip','split_ir',s,check=False).returncode: cmds.append(f'delete set ip split_ir {s}')
+    if cmds: nft('\n'.join(cmds)+'\n')
+
+
+def reload_dns():
+    run('nmcli','general','reload','dns-full')
+    run('nmcli','general','reload','dns-rc')
+
+
+def dns_test(conf):
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.conf') as f:
+        f.write(conf); f.flush()
+        run('dnsmasq','--test','--conf-file='+f.name)
+
+
+def check_persistent(content):
+    nft('delete table ip split_ir\ndelete table ip6 split_ir\n'+content,check=True)
+
+
+def verify_base():
+    if not BASE.is_dir() or not RULES.is_file(): raise RuntimeError('Original split-ir is not installed')
+    run('systemctl','is-active','--quiet','split-ir.service')
+    run('nft','list','chain','ip','split_ir','route_out')
+    route = run('ip','-4','route','get','1.1.1.1').stdout
+    if not re.search(r'\bdev @PPP@\b',route): raise RuntimeError('Connect PPTP first (default route must be @PPP@)')
+    if 'dev @LAN@' not in run('ip','-4','route','get','1.1.1.1','mark',MARK).stdout:
+        raise RuntimeError('Original direct route not available')
+
+
+def load(): return json.loads((ROOT/'state.json').read_text())
+
+
+def save(state): write(ROOT/'state.json',json.dumps(state,indent=2)+'\n',0o600)
+
+
+def install():
+    verify_base()
+    for p in (ROOT,DNS,DIRECT,FORCE,MANUAL,SELF,SERVICE,TIMER):
+        if p.exists() or p.is_symlink(): raise RuntimeError(f'Existing path: {p}; use update/rollback if already installed')
+    base=RULES.read_text()
+    networks=get_networks()
+    new=persistent(base,networks['combined'])
+    check_persistent(new); nft(live_install(networks['combined']),check=True)
+    ROOT.mkdir(mode=0o700)
+    write(ROOT/'original.nft',base,0o600)
+    try:
+        write(DIRECT,DIRECT_DEFAULT if PROFILE=='iran' else ''); write(FORCE,FORCE_DEFAULT if PROFILE=='iran' else '')
+        write(MANUAL,'# One IPv4 address or canonical CIDR per line. Comments start with #.\n')
+        conf,full,n=domain_config('light'); dns_test(conf)
+        nft(live_install(networks['combined']))
+        write(RULES,new); write(DNS,conf); reload_dns()
+        write(SELF,Path(__file__).read_bytes(),0o755)
+        save({'networks':networks,'mode':'light','full':full,'domain_count':n,'manual':[]})
+        write(SERVICE,'''[Unit]\nDescription=Refresh Split-IR country/CDN lists\nAfter=NetworkManager.service split-ir.service\nConditionPathExists=/var/lib/split-ir-v2/state.json\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/split-ir-v2 weekly\nTimeoutStartSec=180\nNice=10\n''')
+        write(TIMER,'''[Unit]\nDescription=Weekly Split-IR list refresh\n[Timer]\nOnCalendar=weekly\nPersistent=true\nRandomizedDelaySec=1h\n[Install]\nWantedBy=timers.target\n''')
+        run('systemctl','daemon-reload'); run('systemctl','enable','--now',TIMER.name)
+    except Exception:
+        print('Install failed; attempting rollback.',file=sys.stderr)
+        rollback(); raise
+    print('PASS: v2 installed. Verify status and actual HTTPS traffic.')
+    status()
+
+
+def apply(mode=None, refresh=True):
+    verify_base(); state=load(); old=state['networks']
+    mode=mode or state['mode']
+    nets=get_networks(old) if refresh else old
+    conf,full,n=domain_config(mode,state['full'] if state['mode']=='full' else None,refresh or mode!=state['mode'])
+    base=(ROOT/'original.nft').read_text(); oldrules=RULES.read_text(); olddns=DNS.read_text()
+    old_effective=effective(old,state.get('manual',[])); manual=manual_networks(); new_effective=effective(nets,manual)
+    if oldrules!=persistent(base,old_effective): raise RuntimeError('Rules changed outside v2; refusing update')
+    new=persistent(base,new_effective); changed=new_effective!=old_effective; dns_changed=conf!=olddns
+    check_persistent(new); dns_test(conf)
+    if changed: nft(live_update(new_effective),check=True)
+    try:
+        if changed: nft(live_update(new_effective)); write(RULES,new)
+        if dns_changed: write(DNS,conf); reload_dns()
+        save({'networks':nets,'mode':mode,'full':full,'domain_count':n,'manual':manual})
+    except Exception:
+        if changed: nft(live_update(old_effective)); write(RULES,oldrules)
+        if dns_changed: write(DNS,olddns); reload_dns()
+        raise
+    print(f'PASS: {mode}; {len(new_effective)} merged prefixes, {n} direct domain rules; DNS reload={dns_changed}')
+
+
+def rollback():
+    if not ROOT.is_dir(): print('v2 not installed'); return
+    # Do not stop a running updater while holding its lock; only disable the timer.
+    run('systemctl','disable','--now',TIMER.name,check=False)
+    if DNS.exists(): DNS.unlink(); reload_dns()
+    live_remove()
+    if RULES.exists(): write(RULES,(ROOT/'original.nft').read_text())
+    backup=Path(tempfile.mkdtemp(prefix='split-ir-lists-',dir='/var/backups'))
+    for p in (DIRECT,FORCE,MANUAL):
+        if p.exists(): shutil.copy2(p,backup/p.name)
+    print(f'Custom list backup: {backup}')
+    for p in (DIRECT,FORCE,MANUAL,SERVICE,TIMER,SELF): p.unlink(missing_ok=True)
+    run('systemctl','daemon-reload',check=False)
+    shutil.rmtree(ROOT)
+    print('PASS: v2 removed; original split-ir configuration restored.')
+
+
+def status():
+    s=load(); nets=s['networks']
+    print(f'Profile: {PROFILE}\nManual prefixes: {len(s.get("manual",[]))}\nMode: {s["mode"]}\nRIPE prefixes: {len(nets["iran"])}\nArvan prefixes: {len(nets["arvan"])}\nMerged direct prefixes: {len(effective(nets,s.get("manual",[])))}\nAdditional direct domain rules: {s["domain_count"]}')
+    print(run('nft','list','chain','ip','split_ir','route_out').stdout,end='')
+    print(run('ps','-C','dnsmasq','-o','pid,%cpu,rss,etime,comm',check=False).stdout,end='')
+    print(run('systemctl','list-timers','--all',TIMER.name,'--no-pager',check=False).stdout,end='')
+
+
+def member(s,ip):
+    # nft get element for interval sets can vary across releases; use the validated prefix list for static classification.
+    return run('nft','get','element','ip','split_ir',s,'{ '+ip+' }',check=False).returncode==0
+
+
+def inspect(name):
+    s=load(); nets=[ipaddress.IPv4Network(n) for n in effective(s['networks'],s.get('manual',[]))]
+    try:
+        ips=[ipaddress.IPv4Address(name)]
+    except ValueError:
+        name=domain(name)
+        result=run('dig','@127.0.0.1','+short','+time=3','+tries=1',name,'A').stdout
+        ips=[]
+        for line in result.splitlines():
+            try: ips.append(ipaddress.IPv4Address(line.strip()))
+            except ValueError: pass
+    if not ips: raise RuntimeError('No IPv4 answer')
+    for ip in ips:
+        a=str(ip); route=run('ip','-4','route','get',a).stdout.strip()
+        if not re.search(r'\bdev @PPP@\b',route): print(f'{name} {a}: existing route: {route}'); continue
+        if member(VPN,a): why='Force VPN (learned IP)'; direct=False
+        elif member('iran_ipv4',a): why='DNS-learned direct'; direct=True
+        elif any(ip in n for n in nets): why='Static direct range (country/CDN/manual)'; direct=True
+        else: why='Default VPN'; direct=False
+        if direct: route=run('ip','-4','route','get',a,'mark',MARK).stdout.strip()
+        print(f'{name} {a}: {why}\n  {route}')
+    print('Predicted path for new host connections; not a packet capture.')
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command',choices=['install','update','weekly','status','check','apply','light','full','rollback','preflight'])
+    parser.add_argument('domain',nargs='?'); a=parser.parse_args()
+    if os.geteuid()!=0: raise RuntimeError('Run with sudo')
+    with open('/run/lock/split-ir-v2.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if a.command=='preflight':
+            verify_base()
+            nets=get_networks()
+            print(f'PASS: preflight; {len(nets["combined"])} merged prefixes; no network configuration changed.')
+        elif a.command=='install': install()
+        elif a.command=='rollback': rollback()
+        elif a.command=='status': status()
+        elif a.command=='check':
+            if not a.domain: parser.error('check requires a domain')
+            inspect(a.domain)
+        elif a.command=='weekly':
+            if not re.search(r'\bdev @PPP@\b',run('ip','-4','route','get','1.1.1.1',check=False).stdout): print('Skipped: PPTP inactive; retaining lists'); return
+            apply()
+        elif a.command in ('light','full'): apply(a.command,refresh=False)
+        else: apply(refresh=a.command=='update')
+
+if __name__=='__main__':
+    try: main()
+    except Exception as e: print(f'ERROR: {e}',file=sys.stderr); sys.exit(1)
