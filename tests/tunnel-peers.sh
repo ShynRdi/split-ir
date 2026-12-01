@@ -117,8 +117,8 @@ CONF
     *) return 2 ;;
   esac
   for _ in {1..90}; do
-    if ip -n "$H" -4 addr show dev vpn0 2>/dev/null | grep -q 'inet 10.77.1.2/' &&
-       ip -n "$V" -4 addr show dev vpn0 2>/dev/null | grep -q 'inet 10.77.1.1/'; then
+    if ip -n "$H" -4 addr show dev vpn0 2>/dev/null | grep -Eq 'inet 10\.77\.1\.2([/[:space:]])' &&
+       ip -n "$V" -4 addr show dev vpn0 2>/dev/null | grep -Eq 'inet 10\.77\.1\.1([/[:space:]])'; then
       if [[ $protocol != openvpn ]] || { grep -q 'Initialization Sequence Completed' "$TMP/openvpn-client.log" && grep -q 'Initialization Sequence Completed' "$TMP/openvpn-server.log"; }; then
         echo "PASS: $protocol lab peers negotiated IPv4 addresses"
         return 0
