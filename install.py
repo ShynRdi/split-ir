@@ -65,6 +65,27 @@ def render(template, network, profile):
     return result
 
 
+
+def check_host_prerequisites():
+    """Read-only checks before invoking the mutating base installer."""
+    features=run('dnsmasq','--version')
+    if not re.search(r'(?:^|\s)nftset(?:\s|$)',features):
+        raise ValueError('dnsmasq lacks nftset support; install a compatible distribution package')
+    if run('ss','-H','-lntup','( sport = :53 )'):
+        raise ValueError('DNS port 53 is occupied (possibly systemd-resolved). '
+                         'Do not disable a resolver blindly; use a compatible test VM or perform an explicit DNS migration first.')
+    config=run('NetworkManager','--print-config')
+    if re.search(r'^\[global-dns(?:-domain-.*?)?\]',config,re.M):
+        raise ValueError('Existing global DNS configuration requires manual integration')
+    rules=json.loads(run('ip','-j','-4','rule','show'))
+    if any(r.get('priority')==110 or str(r.get('table'))=='51821' for r in rules):
+        raise ValueError('Split-IR priority or routing table is occupied')
+    for family in ('ip','ip6'):
+        if subprocess.run(['nft','list','table',family,'split_ir'],
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:
+            raise ValueError('Existing split_ir nftables table; do not overwrite it')
+    print('PASS: host DNS, nftset and policy-rule preconditions (read-only).',flush=True)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('command', choices=['deps','preflight','install'])
@@ -79,6 +100,7 @@ def main():
     if Path('/var/lib/split-ir').exists() or Path('/var/lib/split-ir-v2').exists():
         p.error('Existing installation detected. Back up lists and uninstall first; no in-place migration supported.')
     net=detect(a.dns)
+    check_host_prerequisites()
     print(f'Profile: {a.profile}; LAN: {net["LAN"]}; VPN: {net["PPP"]}; DNS: {net["DNS"]}',flush=True)
     with tempfile.TemporaryDirectory(prefix='split-ir-') as td:
         v1=Path(td)/'split-ir.sh'; v2=Path(td)/'split-ir-v2.py'
