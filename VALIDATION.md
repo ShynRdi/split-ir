@@ -24,3 +24,7 @@ Record OS/package versions, sanitized results, capture summary and pass/fail. Ne
 - For every cell: preflight, fresh install, `sudo bash tests/live-acceptance.sh LAN VPN DIRECT_DOMAIN VPN_DOMAIN`, manual IP/CIDR, reconnect, new server/tunnel IP, reboot, rollback, DNS/IPv6 behavior. Requires real VPN test peers and local console; never use production credentials or publish captures.
 - Default Ubuntu/Fedora DNS layouts, SELinux/firewalld, and package capabilities must be validated in VMs. CI containers are not full OS acceptance.
 - Never mark a protocol or OS supported merely because a mocked classifier or package smoke passed.
+
+## Real tunnel and full-host release gates
+
+See [VM acceptance guide](tests/VM_ACCEPTANCE.md). The real-vpn CI matrix adds locally established WireGuard (main and policy routes), OpenVPN TLS TUN, PPTP/PPP and bare L2TP/PPP transport tests. The legacy transport fixtures are deliberately isolated and do not test PPTP MPPE or L2TP/IPsec. CI does not establish NetworkManager plugin or full-system compatibility. Full-host evidence must be recorded per distribution and protocol; all such candidate cells remain pending until measured. Do not treat package/transport CI as a stable release certification.
