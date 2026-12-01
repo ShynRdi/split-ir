@@ -2,18 +2,30 @@
 
 Lightweight, host-only IPv4 split tunneling for Linux using NetworkManager, dnsmasq, nftables and policy routing. Keep a full-tunnel VPN as the default path while sending selected destinations through the ordinary internet gateway. No extra long-running Python process, application proxy, or container.
 
-**Status: v0.1.0-beta (release candidate).** The predecessor, v2.0.1, was exercised on Debian 13 with a NetworkManager PPTP connection: domestic and international HTTPS responses, DNS classification, routing rules and reconnect were observed. This generalized candidate has unit and syntax tests only; fresh installation, actual egress, reboot and other network layouts still require live validation. Do not treat this as a security product.
+**Status: v0.2.0-beta (compatibility candidate).** The predecessor, v2.0.1, was exercised on Debian 13 with a NetworkManager PPTP connection: domestic and international HTTPS responses, DNS classification, routing rules and reconnect were observed. This candidate adds multi-distribution dependency discovery and four NetworkManager VPN classifiers. See CI and VALIDATION.md for evidence; fresh installation, actual VPN handshakes, reconnect and reboot still require live acceptance. Do not treat this as a security product.
 
 [فارسی](README.fa.md) · [Security](SECURITY.md) · [Validation checklist](VALIDATION.md)
 
 ## Compatibility
 
-| Environment | Status |
-|---|---|
-| Debian 13 + NetworkManager PPTP + IPv4 main-table default + Ethernet | Predecessor exercised; candidate awaiting live acceptance |
-| PPTP on a different `pppN` interface at install time | Detection implemented; unit-tested |
-| Wi-Fi, L2TP, OpenVPN, WireGuard, IKEv2, OpenConnect | Not validated; no support claim |
-| Multiple active VPNs, custom policy-based VPNs, Docker forwarding | Not supported |
+| Distribution / family | Dependency mapping | Live candidate acceptance |
+|---|---|---|
+| Debian 13 | APT; CI package target | Pending; predecessor exercised |
+| Ubuntu 24.04 | APT; CI package target | Pending |
+| Fedora 43 | DNF; CI package target | Pending |
+| Arch Linux | pacman; CI package target | Pending |
+| Mint, Kali, Pop!_OS; RHEL-family; Manjaro | Family mapping only | Pending; not certified |
+| Other distributions, non-systemd, unmanaged networking | Not targeted | Unsupported |
+
+| NetworkManager VPN | Implemented layout | Live candidate acceptance |
+|---|---|---|
+| PPTP | PPP, main-table IPv4 default | Pending; predecessor exercised |
+| L2TP (including IPsec-protected PPP) | PPP, main-table IPv4 default | Pending |
+| OpenVPN | Routed TUN, main-table IPv4 default | Pending |
+| WireGuard | Native NM profile, main-table or separate IPv4 default routing table | Pending |
+| OpenVPN TAP/DCO, standalone wg-quick, IKEv2 policy-only, multiple active VPNs | Not supported | — |
+
+The CI matrix verifies packages, nftset build capability, mocked detection and a real isolated Linux kernel egress lab using veth links as tunnel stand-ins. It does not establish a real VPN or run NetworkManager on a full host. See [CI runs](https://github.com/ShynRdi/split-ir/actions) for actual results.
 
 PPTP is a legacy VPN protocol and not recommended for security-sensitive workloads. Split-IR does not implement, authenticate or secure a VPN. It only changes local routing. NetworkManager owns VPN endpoint routing and handles changing VPN server addresses and negotiated tunnel addresses. No server IP, VPN hostname, login or password is stored by this project. The installed LAN/VPN interface names, local DNS and subnet are detected **once at installation**, not continuously. A different interface name or LAN subnet requires a fresh configuration. The ordinary gateway is looked up again on NetworkManager connection events.
 
@@ -21,7 +33,7 @@ PPTP is a legacy VPN protocol and not recommended for security-sensitive workloa
 
 ```mermaid
 flowchart TD
-  A[Host IPv4 connection] --> B{Existing route uses selected PPP interface?}
+  A[Host IPv4 connection] --> B{Existing route uses selected VPN interface?}
   B -->|No| C[Existing route unchanged]
   B -->|Yes| D{Learned force-VPN address?}
   D -->|Yes| E[VPN]
@@ -45,14 +57,15 @@ Both use the same local DNS and routing machinery. Iran mode does not require th
 
 Use a local console or an accessible recovery path. DNS is briefly reloaded. Do not use this on a production server or a remote-only host without a recovery plan.
 
-Prerequisites: Debian 13, systemd, NetworkManager-managed Ethernet, a single active PPTP VPN using a main-table IPv4 default route, one ordinary IPv4 gateway, a working on-link DNS resolver and public DNS reachable through the VPN. The installer refuses an occupied DNS port, a conflicting global NetworkManager DNS configuration, or an occupied routing priority/table. It does not import old installations.
+Prerequisites: Linux with systemd, NetworkManager-managed Ethernet or Wi-Fi, one supported active full-tunnel VPN, one ordinary IPv4 gateway, an on-link IPv4 DNS resolver and public DNS reachable through the VPN. The system must permit NetworkManager's dnsmasq backend with nftset support. Ubuntu/Fedora systems using systemd-resolved or another listener on port 53 require a separate, deliberate DNS migration before installation; this tool does not disable resolved, SELinux, firewalld, or another DNS service. Do not bypass these preflight checks. The installer refuses an occupied DNS port, a conflicting global NetworkManager DNS configuration, or an occupied routing priority/table. It does not import old installations.
 
 ```bash
-sudo apt update
-sudo apt install python3 iproute2 nftables network-manager dnsmasq-base dnsutils util-linux
+python3 install.py deps
+# Review the printed distro-specific command and execute it yourself.
+# On APT systems refresh package metadata first; on Arch use the full upgrade shown.
 ```
 
-Connect PPTP using NetworkManager. From the repository directory:
+Connect one of the candidate VPN types using NetworkManager. Do not modify the VPN profile to force compatibility without understanding its endpoint routes. WireGuard policy routing is accepted only when the effective default uses the detected native WireGuard link and there is no earlier conflicting routing rule; custom policies, provider kill switches and arbitrary wg-quick deployments are not certified. From the repository directory:
 
 ```bash
 sudo python3 install.py preflight --profile iran
@@ -96,7 +109,7 @@ sudo split-ir-v2 light      # recommended default
 sudo split-ir-v2 full       # optional Iran-only third-party domain list; not live-tested
 ```
 
-A systemd timer schedules weekly refreshes. If PPTP is inactive at execution, the refresh is skipped; retry manually after reconnecting. Invalid RIPE data or large automatic coverage changes are rejected. If Arvan fetch fails, the last list or bundled fallback is retained. The manual profile has no automatic country or CDN download. Refresh uses a short-lived Python process, with no persistent polling. The previous real-world installation used roughly 12 MiB RSS for dnsmasq and 0.0–0.2% observed CPU after warm-up; this is not a benchmark of the candidate and excludes kernel memory. Full mode can consume more memory and increase DNS cost.
+A systemd timer schedules weekly refreshes. If the selected VPN is inactive at execution, the refresh is skipped; retry manually after reconnecting. Invalid RIPE data or large automatic coverage changes are rejected. If Arvan fetch fails, the last list or bundled fallback is retained. The manual profile has no automatic country or CDN download. Refresh uses a short-lived Python process, with no persistent polling. The previous real-world installation used roughly 12 MiB RSS for dnsmasq and 0.0–0.2% observed CPU after warm-up; this is not a benchmark of the candidate and excludes kernel memory. Full mode can consume more memory and increase DNS cost.
 
 ## Uninstall / recovery
 
@@ -109,11 +122,11 @@ The first command restores base rules, removes the update timer and backs up loc
 
 ## Limitations
 
-- IPv4 host traffic only. During the selected PPTP connection, the predecessor's IPv6 guard rejects external IPv6 output through the selected physical interface; this is not a universal IPv6 leak prevention guarantee.
+- IPv4 host traffic only. During the selected VPN connection, the predecessor's IPv6 guard rejects external IPv6 output through the selected physical interface; this is not a universal IPv6 leak prevention guarantee.
 - No kill switch: when VPN disconnects, non-excluded traffic may follow the normal internet route.
 - Shared CDN IPs and DNS caching can cause unintended bypass or over-routing. Direct destinations expose the ordinary public IP. No guaranteed per-domain separation; application-level proxies would be needed for stricter domain routing.
 - `check` predicts the path for new connections using routing/set state, not actual packet capture.
-- Policy routing conflicts, VPN plugins other than PPTP, network transitions, reboot, forwarding and security-sensitive use require separate testing.
+- Policy routing conflicts, VPN plugin/OS combinations, network transitions, reboot, forwarding and security-sensitive use require separate live testing. The policy rule uses priority 110 and mark bit 0x40000000; conflicts are rejected where detectable, not universally proven absent.
 - Root privileges are required; inspect code before execution. Public DNS is currently 8.8.8.8 and 9.9.9.9; an on-link resolver is used for local names and `.ir` in Iran mode. No DNS privacy guarantee.
 
 ## Development
@@ -122,7 +135,7 @@ The first command restores base rules, removes the update timer and backs up loc
 python3 -m unittest discover -s tests -v
 ```
 
-Source templates are under `src/`. `install.py` validates detected network values and renders host-specific copies; never commit rendered copies or live configuration. The CI runs unit and template syntax tests only. See `VALIDATION.md` for release gates.
+Source templates are under `src/`. `install.py` validates detected network values and renders host-specific copies; never commit rendered copies or live configuration. CI runs unit and syntax checks, distro package/nftset smoke checks and isolated kernel egress tests. On an installed disposable VM, run `sudo bash tests/live-acceptance.sh LAN VPN DIRECT_DOMAIN VPN_DOMAIN` with actual interface names and distinct reachable domains (requires tcpdump). This checks actual new TCP SYN egress, not only predicted routes. See `VALIDATION.md` for release gates.
 
 ## Data sources
 

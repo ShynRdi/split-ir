@@ -2,7 +2,7 @@
 
 This is a candidate, not an accepted production release. The earlier v2.0.1 installation on Debian 13/PPTP showed successful HTTP responses for domestic and foreign destinations, predicted routes, active packet counters and reconnect. Those observations do not constitute testing of this generalized installer.
 
-## Before stable release (live Debian 13 VM or local recovery console)
+## Before stable release (disposable VM or local recovery console)
 
 - [ ] Fresh install, Iran profile, actual on-link DNS and PPTP.
 - [ ] Verify `nft -c` checks, no unexpected modifications to Docker or other tables.
@@ -15,4 +15,12 @@ This is a candidate, not an accepted production release. The earlier v2.0.1 inst
 - [ ] Compare CPU, DNS cold/warm latency, RSS and kernel memory before/after.
 - [ ] Confirm ordinary host and container access, especially local SSH; no claim about container split routing.
 
-Record OS/package versions, sanitized results, capture summary and pass/fail. Never publish raw network logs, host addresses or credentials. L2TP, OpenVPN, WireGuard, IKEv2 and other architectures require their own test matrix and implementation changes before a support claim.
+Record OS/package versions, sanitized results, capture summary and pass/fail. Never publish raw network logs, host addresses or credentials. The four implemented NetworkManager classifiers must each pass live tests. The generic kernel test is not a VPN handshake.
+
+## Compatibility release gates
+
+- CI: Python 3.10/3.12/3.13 unit tests, Debian 13/Ubuntu 24.04/Fedora 43/Arch package + nftset smoke, isolated actual TCP egress for main and policy default routes.
+- Live matrix: Debian, Ubuntu, Fedora and Arch × PPTP, L2TP, OpenVPN TUN, native WireGuard; separately test WireGuard main and policy defaults. Every cell starts UNTESTED. Record unsupported OS/plugin/package combinations explicitly rather than assuming success.
+- For every cell: preflight, fresh install, `sudo bash tests/live-acceptance.sh LAN VPN DIRECT_DOMAIN VPN_DOMAIN`, manual IP/CIDR, reconnect, new server/tunnel IP, reboot, rollback, DNS/IPv6 behavior. Requires real VPN test peers and local console; never use production credentials or publish captures.
+- Default Ubuntu/Fedora DNS layouts, SELinux/firewalld, and package capabilities must be validated in VMs. CI containers are not full OS acceptance.
+- Never mark a protocol or OS supported merely because a mocked classifier or package smoke passed.

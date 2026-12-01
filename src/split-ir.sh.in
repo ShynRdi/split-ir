@@ -20,7 +20,7 @@ SYSCTL=/proc/sys/net/ipv4/conf/$LAN/rp_filter
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || fail 'Run with sudo.'
 
-vpn_active() { ip -4 route show table main default dev "$PPP" 2>/dev/null | grep -q '^default'; }
+vpn_active() { ip -4 route get 1.1.1.1 2>/dev/null | grep -Eq "(^|[[:space:]])dev ${PPP}([[:space:]]|$)"; }
 restore_rpf() {
     if [[ -f $RUNDIR/rp_filter && -w $SYSCTL ]]; then
         cat "$RUNDIR/rp_filter" > "$SYSCTL"
@@ -97,7 +97,7 @@ rollback() {
     systemctl daemon-reload || true
     rm -rf "$RUNDIR"
     rmdir "$STATE"
-    echo 'Split-IR configuration removed. Installed Debian packages retained.'
+    echo 'Split-IR configuration removed. Installed packages retained.'
 }
 first_a() { awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print; exit}'; }
 resolve_a() { dig +time=2 +tries=2 +short "@$1" "$2" A | first_a; }
@@ -120,7 +120,7 @@ install_all() {
     for p in "$SELF" "$NMCONF" "$DNSCONF" "$UPSTREAM" "$DISPATCH" "$UNIT" "$RULES"; do
         [[ ! -e $p && ! -L $p ]] || fail "Existing path: $p"
     done
-    vpn_active || fail "Connect PPTP on $PPP first."
+    vpn_active || fail "Connect the selected full-tunnel VPN on $PPP first."
     ip -4 route show table main default dev "$LAN" | grep -q '^default via ' || fail 'Direct gateway missing.'
     if ip -4 rule show | grep -Eq "^${PRIO}:|lookup ${TABLE}([[:space:]]|$)"; then fail 'Routing priority/table already used.'; fi
     [[ -z $(ip -4 route show table "$TABLE" 2>/dev/null || true) ]] || fail 'Routing table already populated.'
@@ -128,10 +128,7 @@ install_all() {
     if nft list ruleset | grep -q '0x40000000'; then fail 'Selected firewall mark is already present.'; fi
     if NetworkManager --print-config | grep -Eq '^\[global-dns(-domain-.*)?\]'; then fail 'Existing global DNS configuration; manual integration needed.'; fi
     [[ -z $(ss -H -lntup '( sport = :53 )') ]] || fail 'A DNS listener already exists.'
-    if ! command -v dnsmasq >/dev/null || ! command -v dig >/dev/null; then
-        apt-get update
-        apt-get install -y --no-install-recommends dnsmasq-base dnsutils
-    fi
+    command -v dnsmasq >/dev/null && command -v dig >/dev/null || fail 'Install the distro dependencies first (install.py deps).'
     dnsmasq --version | grep -E '(^|[[:space:]])nftset([[:space:]]|$)' >/dev/null || fail 'dnsmasq lacks nftset support.'
     local irtest exttest irip extip server
     if [[ $PROFILE = iran ]]; then
@@ -140,12 +137,12 @@ install_all() {
     fi
     exttest=''
     for server in 8.8.8.8 9.9.9.9; do
-        if ip -4 route get "$server" | grep -q "dev $PPP"; then
+        if ip -4 route get "$server" | grep -Eq "(^|[[:space:]])dev ${PPP}([[:space:]]|$)"; then
             exttest=$(resolve_a "$server" example.com)
             [[ -z $exttest ]] || break
         fi
     done
-    [[ -n $exttest ]] || fail 'Public DNS is not responding via PPTP.'
+    [[ -n $exttest ]] || fail 'Public DNS is not responding via the selected VPN.'
 
     mkdir -m 700 "$STATE"
     trap 'rc=$?; if (( rc != 0 )); then echo "Installation failed; rolling back..." >&2; set +e; rollback; fi; exit "$rc"' EXIT
@@ -208,7 +205,7 @@ UNITFILE
 case "$2" in
     vpn-up|vpn-down) exec /usr/local/sbin/split-ir sync ;;
     up|down|dhcp4-change)
-        [ "$1" = @LAN@ ] && exec /usr/local/sbin/split-ir sync
+        { [ "$1" = @LAN@ ] || [ "$1" = @PPP@ ]; } && exec /usr/local/sbin/split-ir sync
         ;;
 esac
 exit 0
@@ -230,7 +227,7 @@ DISPATCHER
     if nft get element ip split_ir iran_ipv4 "{ $extip }" >/dev/null 2>&1; then fail 'Foreign test address appeared in .ir set.'; fi
     grep -Eq '^nameserver[[:space:]]+127\.0\.0\.1([[:space:]]|$)' /etc/resolv.conf || fail 'NetworkManager did not select local DNS.'
     ip -4 route get "$irip" mark "$MARK" | grep -q "dev $LAN" || fail 'Marked route not direct.'
-    ip -4 route get "$extip" | grep -q "dev $PPP" || fail 'Foreign route not on VPN.'
+    ip -4 route get "$extip" | grep -Eq "(^|[[:space:]])dev ${PPP}([[:space:]]|$)" || fail 'Foreign route not on VPN.'
     trap - EXIT
     echo 'PASS: DNS and routing-table preconditions passed.'
     echo 'Actual HTTPS traffic, reconnect and reboot still need verification.'

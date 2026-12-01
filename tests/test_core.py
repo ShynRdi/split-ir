@@ -36,7 +36,10 @@ class CoreTests(unittest.TestCase):
         import json
         responses = {
             ('ip','-j','-4','route','get','1.1.1.1'): json.dumps([{'dev':'ppp7','prefsrc':'10.8.0.4'}]),
-            ('nmcli','-t','-f','UUID,TYPE','connection','show','--active'): 'test-vpn:vpn\ntest-lan:ethernet',
+            ('nmcli','-t','-f','UUID,TYPE,DEVICE','connection','show','--active'): 'test-vpn:vpn:eth9\ntest-lan:ethernet:eth9',
+            ('ip','-j','-d','link','show','dev','ppp7'): json.dumps([{'link_type':'ppp'}]),
+            ('ip','-j','-4','route','show','table','all','default'): json.dumps([{'dev':'ppp7'},{'dev':'eth9','gateway':'10.9.0.1'}]),
+            ('ip','-j','-4','rule','show'): json.dumps([{'priority':0},{'priority':32766}]),
             ('nmcli','-g','vpn.service-type','connection','show','uuid','test-vpn'): 'org.freedesktop.NetworkManager.pptp',
             ('ip','-j','-4','route','show','table','main','default'): json.dumps([{'dev':'ppp7'},{'dev':'eth9','gateway':'10.9.0.1'}]),
             ('nmcli','-g','GENERAL.TYPE','device','show','eth9'): 'ethernet',
