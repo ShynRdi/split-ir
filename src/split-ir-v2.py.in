@@ -257,7 +257,7 @@ def verify_base():
     run('systemctl','is-active','--quiet','split-ir.service')
     run('nft','list','chain','ip','split_ir','route_out')
     route = run('ip','-4','route','get','1.1.1.1').stdout
-    if not re.search(r'\bdev @PPP@\b',route): raise RuntimeError('Connect PPTP first (default route must be @PPP@)')
+    if not re.search(r'\bdev @PPP@\b',route): raise RuntimeError('Connect the selected VPN first (effective default route must be @PPP@)')
     if 'dev @LAN@' not in run('ip','-4','route','get','1.1.1.1','mark',MARK).stdout:
         raise RuntimeError('Original direct route not available')
 
@@ -390,7 +390,7 @@ def main():
             if not a.domain: parser.error('check requires a domain')
             inspect(a.domain)
         elif a.command=='weekly':
-            if not re.search(r'\bdev @PPP@\b',run('ip','-4','route','get','1.1.1.1',check=False).stdout): print('Skipped: PPTP inactive; retaining lists'); return
+            if not re.search(r'\bdev @PPP@\b',run('ip','-4','route','get','1.1.1.1',check=False).stdout): print('Skipped: selected VPN inactive; retaining lists'); return
             apply()
         elif a.command in ('light','full'): apply(a.command,refresh=False)
         else: apply(refresh=a.command=='update')
