@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+from platform_support import classify_tunnel, validate_routes, dependency_command, require_dependencies
 
 ROOT = Path(__file__).resolve().parent
 
@@ -25,18 +26,16 @@ def interface(value):
 def detect(dns_override=None):
     route = json.loads(run('ip', '-j', '-4', 'route', 'get', '1.1.1.1'))[0]
     ppp = interface(route['dev'])
-    if not re.fullmatch(r'ppp[0-9]+', ppp):
-        raise ValueError('Connect a NetworkManager PPTP full-tunnel VPN first')
-    profiles = run('nmcli', '-t', '-f', 'UUID,TYPE', 'connection', 'show', '--active').splitlines()
-    vpn = [p.split(':')[0] for p in profiles if p.endswith(':vpn')]
-    if len(vpn) != 1 or run('nmcli', '-g', 'vpn.service-type', 'connection', 'show', 'uuid', vpn[0]) != 'org.freedesktop.NetworkManager.pptp':
-        raise ValueError('Exactly one active NetworkManager PPTP VPN is required')
+    profiles = []
+    for line in run('nmcli', '-t', '-f', 'UUID,TYPE,DEVICE', 'connection', 'show', '--active').splitlines():
+        profiles.append(tuple(line.split(':', 2)))
+    link = json.loads(run('ip', '-j', '-d', 'link', 'show', 'dev', ppp))[0]
+    protocol = classify_tunnel(profiles, ppp, link, lambda uuid: run('nmcli', '-g', 'vpn.service-type', 'connection', 'show', 'uuid', uuid))
     defaults = json.loads(run('ip', '-j', '-4', 'route', 'show', 'table', 'main', 'default'))
-    if not any(r.get('dev') == ppp for r in defaults):
-        raise ValueError('VPN default route must be in the main routing table')
-    routes = [r for r in defaults if r.get('dev') != ppp and r.get('gateway')]
-    if len(routes) != 1:
-        raise ValueError('Exactly one ordinary IPv4 gateway is required')
+    all_defaults = json.loads(run('ip', '-j', '-4', 'route', 'show', 'table', 'all', 'default'))
+    rules = json.loads(run('ip', '-j', '-4', 'rule', 'show'))
+    direct = validate_routes(protocol, ppp, defaults, all_defaults, rules)
+    routes = [direct]
     lan = interface(routes[0]['dev'])
     gw = ipaddress.IPv4Address(routes[0]['gateway'])
     if run('nmcli','-g','GENERAL.TYPE','device','show',lan) not in ('ethernet','wifi'):
@@ -68,11 +67,15 @@ def render(template, network, profile):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('command', choices=['preflight','install'])
+    p.add_argument('command', choices=['deps','preflight','install'])
     p.add_argument('--profile',choices=['iran','manual'],default='iran')
     p.add_argument('--dns',help='Override detected on-link IPv4 DNS')
     a=p.parse_args()
+    if a.command=='deps':
+        print(dependency_command()); return
     if os.geteuid()!=0: p.error('Run with sudo')
+    require_dependencies()
+    subprocess.run(['systemctl','is-active','--quiet','NetworkManager.service'],check=True)
     if Path('/var/lib/split-ir').exists() or Path('/var/lib/split-ir-v2').exists():
         p.error('Existing installation detected. Back up lists and uninstall first; no in-place migration supported.')
     net=detect(a.dns)
