@@ -14,7 +14,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
-      - run: bash -n tests/kernel-egress.sh
+      - run: bash -n tests/kernel-egress.sh && bash -n tests/tunnel-peers.sh && bash -n tests/live-acceptance.sh
+      - run: python -m py_compile tests/lifecycle.py
   distro-packages:
     runs-on: ubuntu-24.04
     strategy:
@@ -62,3 +63,54 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y nftables iproute2 curl
       - run: sudo bash tests/kernel-egress.sh ${{ matrix.topology }}
+
+  real-vpn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - protocol: wireguard
+            topology: main
+          - protocol: wireguard
+            topology: policy
+          - protocol: openvpn
+            topology: main
+          - protocol: pptp
+            topology: main
+          - protocol: l2tp
+            topology: main
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build disposable test image
+        run: |
+          docker build -t split-ir-vpn-lab -f tests/vpn-lab.Dockerfile .
+      - name: Load runner kernel modules
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+        run: |
+          case "$PROTOCOL" in
+            wireguard) sudo modprobe wireguard ;;
+            openvpn) sudo modprobe tun ;;
+            pptp) sudo modprobe ppp_generic; sudo modprobe ppp_async ;;
+            l2tp) sudo modprobe ppp_generic; sudo modprobe ppp_async; sudo modprobe l2tp_ppp ;;
+          esac
+      - name: Test real isolated tunnel
+        env:
+          PROTOCOL: ${{ matrix.protocol }}
+          TOPOLOGY: ${{ matrix.topology }}
+        run: |
+          # Only ephemeral GitHub-hosted runners; no secrets or host network.
+          docker run --rm --privileged --network none \
+            -e SPLIT_IR_ISOLATED_LAB=yes -v "$PWD:/src:ro" -w /src \
+            split-ir-vpn-lab bash -ec '
+              if [[ "$1" == pptp || "$1" == l2tp ]]; then
+                [[ -c /dev/ppp ]] || mknod /dev/ppp c 108 0
+              fi
+              if [[ "$1" == openvpn ]]; then
+                mkdir -p /dev/net
+                [[ -c /dev/net/tun ]] || mknod /dev/net/tun c 10 200
+              fi
+              bash tests/kernel-egress.sh "$2" "$1"
+            ' _ "$PROTOCOL" "$TOPOLOGY"
