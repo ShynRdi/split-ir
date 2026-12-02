@@ -72,4 +72,28 @@ class MacTests(unittest.TestCase):
             p.write_text('{"bogus":[]}')
             with self.assertRaises(ValueError): m.config(p,'manual')
 
+    def test_stop_preserves_conflicting_route(self):
+        record={'net':'185.143.232.0/22','gateway':'192.0.2.1','lan':'en7'}
+        row=dict(record,dev='ppp3',flags='UGSc')
+        state={'boot':'1','pending':None,'owned':[record]}
+        with patch.object(m,'boot',return_value='1'),patch.object(m,'routes',return_value=[row]),patch.object(m,'route_cmd') as command:
+            with self.assertRaises(RuntimeError): m.stop(state)
+            command.assert_not_called()
+            self.assertEqual(state['owned'],[record])
+    def test_stop_owned_route(self):
+        import subprocess
+        record={'net':'185.143.232.0/22','gateway':'192.0.2.1','lan':'en7'}
+        row=dict(record,dev='en7',flags='UGSc')
+        with tempfile.TemporaryDirectory() as td,patch.object(m,'STATE',pathlib.Path(td)),patch.object(m,'boot',return_value='1'),patch.object(m,'routes',return_value=[row]),patch.object(m,'route_cmd',return_value=subprocess.CompletedProcess([],0)) as command:
+            state={'boot':'1','pending':None,'owned':[record]}
+            m.save(state); m.stop(state)
+            command.assert_called_once_with('delete',record)
+            self.assertIsNone(m.load())
+    def test_old_boot_never_deletes(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(m,'STATE',pathlib.Path(td)),patch.object(m,'boot',return_value='2'),patch.object(m,'route_cmd') as command:
+            state={'boot':'1','pending':None,'owned':[]}
+            m.save(state); m.stop(state)
+            command.assert_not_called()
+            self.assertIsNone(m.load())
+
 if __name__=='__main__': unittest.main()
