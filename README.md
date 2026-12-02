@@ -1,5 +1,7 @@
 # Split-IR
 
+**Experimental macOS L2TP backend:** [macOS installation, smoke test, manual configuration and recovery](backends/macos/README.md). The Linux installer and its support matrix below are unchanged. macOS currently uses native IPv4 routes, not dynamic DNS classification; no live macOS support claim yet.
+
 Lightweight, host-only IPv4 split tunneling for Linux using NetworkManager, dnsmasq, nftables and policy routing. Keep a full-tunnel VPN as the default path while sending selected destinations through the ordinary internet gateway. No extra long-running Python process, application proxy, or container.
 
 **Status: v0.2.0-beta (compatibility candidate).** The predecessor, v2.0.1, was exercised on Debian 13 with a NetworkManager PPTP connection: domestic and international HTTPS responses, DNS classification, routing rules and reconnect were observed. This candidate adds multi-distribution dependency discovery and four NetworkManager VPN classifiers. See CI and VALIDATION.md for evidence; fresh installation, actual VPN handshakes, reconnect and reboot still require live acceptance. Do not treat this as a security product.
