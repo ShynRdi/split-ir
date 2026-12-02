@@ -6,3 +6,7 @@ __pycache__/
 *.key
 *.pem
 rendered/
+
+# Local macOS settings (never commit private destinations)
+macos-local.json
+macos-smoke.json
