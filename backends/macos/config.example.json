@@ -1,0 +1,11 @@
+{
+  "direct_ips": [],
+  "direct_domains": [
+    "digikala.com",
+    "nic.ir"
+  ],
+  "force_vpn_ips": [],
+  "force_vpn_domains": [
+    "github.com"
+  ]
+}
