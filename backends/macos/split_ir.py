@@ -177,7 +177,6 @@ def make_plan(net,cfg,profile):
         exclude.extend(validate_net(x) for x in resolve(domain))
     result=subtract(direct,exclude)
     if len(result)>MAX_ROUTES: raise ValueError('Too many routes')
-    # Never add a route for a broad local segment that could replace connectivity.
     return result
 
 def boot():
@@ -217,12 +216,13 @@ def stop(state):
         print('Previous boot journal: no routes will be deleted on this boot.')
         (STATE/'journal.json').unlink()
         return
+    failures=[]
     if state.get('pending'):
         pending=state['pending']
         if exact(routes(),pending['net']):
-            raise RuntimeError(f'Interrupted route add {pending["net"]}; ownership uncertain. Inspect manually before clearing journal.')
-        state['pending']=None; save(state)
-    failures=[]
+            failures.append(pending['net']+' (interrupted add; ownership uncertain)')
+        else:
+            state['pending']=None; save(state)
     for record in list(reversed(state['owned'])):
         current=exact(routes(),record['net'])
         if current:
@@ -304,7 +304,14 @@ def main():
         elif a.command=='status':
             s=load()
             print('Active journal: '+('yes' if s else 'no'))
-            if s: print(f'Boot matches={s["boot"]==boot()}; routes recorded={len(s["owned"])}; pending={bool(s["pending"])}')
+            if s:
+                same_boot=s['boot']==boot()
+                current=routes()
+                index={}
+                for row in current:
+                    if 'I' not in row['flags']: index.setdefault(row['net'],[]).append(row)
+                matched=sum(1 for r in s['owned'] if len(index.get(r['net'],[]))==1 and is_owned(index[r['net']][0],r)) if same_boot else 0
+                print(f'Boot matches={same_boot}; routes recorded={len(s["owned"])}; matching now={matched}; pending={bool(s["pending"])}')
             try: print('Current:',detect())
             except (ValueError,RuntimeError) as e: print('Topology unavailable:',e)
         else:
